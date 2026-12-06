@@ -20,6 +20,7 @@ and versions are numbered major.minor.patch, with a fourth number for a hotfix r
 - On an iPhone, tapping the live print card or a notification opens the printer camera, as on Android.
 - The base K2's chamber light dims, like the K2 Pro and K2 Plus.
 - An iPhone no longer chimes at live-card refreshes, or when Home Assistant restarts or the notification settings are saved mid-print.
+- The live print card moves every 10% by default instead of every 1%, and the setting is on the notifications page; its five-minute refresh is sent only when the printer has revised its finish time.
 
 ### Fixes
 
@@ -38,9 +39,11 @@ and versions are numbered major.minor.patch, with a fourth number for a hotfix r
 - **The iPhone live card could vanish after a change in the notification settings**: saving them re-sends the card, and the integration sent a dismissal on the same tag just before it, as it does for a new print. An iPhone can process the two in either order, and when the dismissal came second it ended the card it had just started; the card stayed away until the next refresh, up to five minutes later. A settings change now re-sends the card in place, without the dismissal.
 - **An iPhone chimed at every live-card refresh, for example after its notification settings were saved**: Home Assistant updates an iPhone's live card only once the phone has reported the card's token, which it does only while the app runs, and sends every push before that as a new card, which always alerts. So each refresh started another card, with a sound, until the app was opened. After one new card, the integration now holds an iPhone's refreshes until Home Assistant has the token, and sends the card again after half an hour, then less often, in case iOS dropped it. The card re-sent after a restart or a settings save also chimed, as an update the integration did not mark silent; it now is.
 - **Print Status wrote a new set of attributes to the database every second while printing**: its job time, time left, used filament and flow attributes change every second and duplicate their own sensors. They are no longer recorded, and still update for templates.
+- **The live card was re-sent every five minutes with nothing new on it**: a card with a countdown was refreshed on the five-minute cadence whatever had changed, which is one of the relay's 500 pushes a day per phone, every 5 minutes, for the whole print. The countdown ticks on the phone by itself, and the percentage and the layer are never what the card shows five minutes on, so neither is a reason to re-send. The refresh now goes out only when the finish time the printer expects has moved by 5 minutes or more from the one the card counts down to, or the printer has started or stopped giving one. The percentage and the layer move the card at the progress step, below.
 
 ### Added
 
+- **Live card progress step**: a new setting on the notifications page, under What to notify me about, sets how many percent of progress move the live card. Each move is one push to the phone, and the Home Assistant companion app allows 500 a day per phone. At the old step of 1 a print sent about a hundred, so a few prints a day, or a second printer or phone, ran out. The default is 10: the card starts, then moves at 10%, 20% and so on to 100%, 11 pushes for a print. Set it to 1 to keep the old card. The range is 1 to 50, it applies at once without a reload, and a print that is already running carries on from the percentage it has reached.
 - **Chamber light dimming on the base K2** ([#136](https://github.com/3dg1luk43/ha_creality_ws/issues/136)): its light now takes a brightness, as on the K2 Pro and K2 Plus. An existing entry gets it at the upgrade, also with the printer off. Thanks to @Cs50-sandbox-user for confirming the K2 supports it.
 
 ### Internal

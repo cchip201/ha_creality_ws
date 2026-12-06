@@ -43,6 +43,10 @@ from .const import (
     NOTIFY_LIVE_MILESTONE_STEP,
     NOTIFY_LIVE_INTERVAL_SECS,
     NOTIFY_LIVE_MIN_INTERVAL_SECS,
+    NOTIFY_LIVE_REFRESH_DRIFT_SECS,
+    NOTIFY_LIVE_STEP_DEFAULT,
+    NOTIFY_LIVE_STEP_MAX,
+    NOTIFY_LIVE_STEP_MIN,
     NOTIFY_LIVE_TRANSITION_FLOOR_SECS,
     NOTIFY_END_CONFIRM_SECS,
     NOTIFY_REARM_PROGRESS_MAX,
@@ -559,15 +563,43 @@ def is_new_job_cycle(
     return ended_at_completion and prog_val <= NOTIFY_REARM_PROGRESS_MAX
 
 
-def _milestone_of(progress: Any) -> int:
-    """Which milestone bucket a progress value falls in, or -1 when unknown."""
+def coerce_live_step(value: Any) -> int:
+    """The live card's progress step, in percent, from a stored option.
+
+    Whatever is stored, the answer is a whole number from ``NOTIFY_LIVE_STEP_MIN``
+    to ``NOTIFY_LIVE_STEP_MAX``. A value that is missing or is not a number (a
+    hand-edited ``.storage``, an entry made before the option existed) is the
+    default rather than an error, because this runs on every options load and a
+    raise here would leave the coordinator half set up. A number outside the
+    bounds is clamped, not replaced by the default: someone who wrote 0 meant "as
+    often as possible", not "ten".
+    """
+    if isinstance(value, bool):
+        return NOTIFY_LIVE_STEP_DEFAULT
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return NOTIFY_LIVE_STEP_DEFAULT
+    if not math.isfinite(number):
+        return NOTIFY_LIVE_STEP_DEFAULT
+    return max(NOTIFY_LIVE_STEP_MIN, min(NOTIFY_LIVE_STEP_MAX, int(number)))
+
+
+def _milestone_of(progress: Any, step: int = NOTIFY_LIVE_MILESTONE_STEP) -> int:
+    """The milestone a progress value has reached, or -1 when unknown.
+
+    The percentage that milestone starts at (a multiple of ``step``), not its
+    ordinal. Kept in percent so the latch means the same thing whatever the step:
+    the step can be changed while a print runs, and an ordinal counted in the old
+    step would be read as a different percentage in the new one.
+    """
     try:
         value = int(progress)
     except (TypeError, ValueError, OverflowError):
         return -1
     if value < 0:
         return -1
-    return value // NOTIFY_LIVE_MILESTONE_STEP
+    return (value // step) * step
 
 
 # --------------------------------------------------------------------------- #
@@ -789,9 +821,20 @@ class LiveCardState:
         return (now_epoch - self.started_epoch) >= NOTIFY_LIVE_IOS_EXPIRY_SECS
 
     def decide(
-        self, *, snap: LiveSnapshot, now_mono: float, now_epoch: float
+        self,
+        *,
+        snap: LiveSnapshot,
+        now_mono: float,
+        now_epoch: float,
+        step: int = NOTIFY_LIVE_MILESTONE_STEP,
     ) -> PushReason | None:
-        """Whether to push, and why. ``None`` means stay quiet."""
+        """Whether to push, and why. ``None`` means stay quiet.
+
+        ``step`` is the progress step in percent (the ``notify_live_step``
+        option). It is an argument rather than state because it is a setting, not
+        part of one job: a state that carried it would have to survive
+        ``reset_for_new_job`` and still equal a fresh instance.
+        """
         if self.job_finished:
             # End-of-print jitter flips the derived state completed -> printing
             # -> completed, and without this latch each flip would tear the card
@@ -830,22 +873,25 @@ class LiveCardState:
         if since is not None and since < NOTIFY_LIVE_MIN_INTERVAL_SECS:
             return None
 
-        if _milestone_of(snap.progress) > self.milestone:
-            # Progress has moved a lot in little time, so refresh early rather
-            # than showing a percentage the user can see is behind.
+        if _milestone_of(snap.progress, step) > self.milestone:
+            # Progress has reached the next step, so say so.
             return PushReason.MILESTONE
 
         if since is not None and since >= NOTIFY_LIVE_INTERVAL_SECS:
-            # The ordinary cadence. Without it the card only ever moved on a 5%
-            # boundary, which on a long print left the percentage and the
-            # remaining estimate visibly stale for twenty minutes at a time.
+            # The ordinary cadence, which only says how often a refresh is
+            # allowed, never that one is due. What it is for is the countdown:
+            # the chronometer ticks on the phone toward the finish time the card
+            # was last sent, and the printer revises that time as the print goes.
             #
-            # Only when the card would actually read differently, though. A
-            # paused print holds its progress and has no countdown, so
-            # refreshing it repaints identical pixels -- and the relay allows
-            # only 500 pushes per device per day, so an idle repaint every five
-            # minutes is a real cost for no information.
-            if snap.progress != self.last_progress or self.last_when is not None:
+            # So a refresh goes out when that time has moved, and not otherwise.
+            # The percentage and the layer are not a reason: a print is always
+            # moving, so five minutes on they are never what the card shows, and
+            # a refresh that repainted them would send one push every five
+            # minutes for the whole print whatever the step was. They move the
+            # card when they reach the next step. The relay allows only 500
+            # pushes per device per day, so a repaint that tells the user
+            # nothing the phone's own countdown does not is a real cost.
+            if self._finish_time_moved(snap, now_epoch):
                 return PushReason.REFRESH
 
         # The chronometer counts down on-device for free, but a jumpy
@@ -860,6 +906,23 @@ class LiveCardState:
 
         return None
 
+    def _finish_time_moved(self, snap: LiveSnapshot, now_epoch: float) -> bool:
+        """Whether the countdown on the phone no longer matches the printer.
+
+        Compared as the card was built: a paused card carries no finish time
+        whatever the printer goes on reporting, so a pause is never a drift. A
+        countdown that has appeared or run out is a change too, since the card
+        gains or loses its chronometer.
+        """
+        when = (
+            None
+            if snap.activity_state == "paused"
+            else compute_when(now_epoch, snap.seconds_left)
+        )
+        if when is None or self.last_when is None:
+            return (when is None) != (self.last_when is None)
+        return abs(when - self.last_when) >= NOTIFY_LIVE_REFRESH_DRIFT_SECS
+
     def record_push(
         self,
         *,
@@ -868,6 +931,7 @@ class LiveCardState:
         now_mono: float,
         now_epoch: float,
         when: int | None,
+        step: int = NOTIFY_LIVE_MILESTONE_STEP,
     ) -> None:
         """Fold a sent push back into the state."""
         if not self.card_active:
@@ -883,7 +947,7 @@ class LiveCardState:
         self.last_when = when
         self.last_progress = snap.progress
         self.overrun_pushed = reason is PushReason.OVERRUN
-        milestone = _milestone_of(snap.progress)
+        milestone = _milestone_of(snap.progress, step)
         if milestone > self.milestone:
             self.milestone = milestone
 

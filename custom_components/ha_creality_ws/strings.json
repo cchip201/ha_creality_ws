@@ -157,6 +157,7 @@
             "description": "The live print card needs Home Assistant 2026.7 or newer plus iOS 17.2+ or Android 16+, and iOS ends it after 8 hours on very long prints.",
             "data": {
               "notify_live": "Live print card",
+              "notify_live_step": "Live card progress step",
               "notify_completed": "When a print ends",
               "notify_error": "Errors and filament runout",
               "notify_minutes_to_end": "Shortly before a print ends",
@@ -164,6 +165,7 @@
             },
             "data_description": {
               "notify_live": "One notification for the whole print that updates in place, with a progress bar and a countdown that ticks on the phone.",
+              "notify_live_step": "How many percent of progress it takes to move the card: 10 moves it at 10%, 20% and so on, 1 at every percent. Each move is one push to the phone, and the Home Assistant companion app allows 500 a day per phone. The countdown is also refreshed, at most every 5 minutes, when the printer revises its finish time by 5 minutes or more.",
               "notify_completed": "Covers both endings: a print that finished, and one that was stopped, whether from the printer, the Creality app or Home Assistant.",
               "notify_error": "A printer error, or a spool that has run out.",
               "notify_minutes_to_end": "A reminder to go and watch the last layers, on its own so the live card cannot replace it."

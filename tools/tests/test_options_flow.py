@@ -943,3 +943,69 @@ def test_every_field_on_this_page_is_one_that_needs_no_reload():
     assert NOTIFY_ONLY_OPTION_KEYS == reachable, sorted(
         NOTIFY_ONLY_OPTION_KEYS ^ reachable
     )
+
+
+@requires_voluptuous
+def test_the_live_card_progress_step_is_offered_and_defaults_to_ten():
+    """Ten, not one: a fresh entry, or one made before the option existed, must
+    not push a notification for every percent of every print."""
+    from custom_components.ha_creality_ws.const import CONF_NOTIFY_LIVE_STEP
+
+    rendered = _render_notifications(_handler({}))
+
+    assert CONF_NOTIFY_LIVE_STEP in _rendered_fields(rendered)
+    assert _defaults(rendered)[CONF_NOTIFY_LIVE_STEP] == 10
+
+
+@requires_voluptuous
+def test_a_stored_progress_step_is_offered_back():
+    from custom_components.ha_creality_ws.const import CONF_NOTIFY_LIVE_STEP
+
+    rendered = _render_notifications(_handler({CONF_NOTIFY_LIVE_STEP: 25}))
+
+    assert _defaults(rendered)[CONF_NOTIFY_LIVE_STEP] == 25
+
+
+@requires_voluptuous
+def test_a_submitted_progress_step_is_saved_as_a_whole_number():
+    """The number box hands back a float, and a stored 25.0 would read back as
+    25.0 in every diagnostics dump and options export."""
+    from custom_components.ha_creality_ws.const import CONF_NOTIFY_LIVE_STEP
+
+    handler = _handler({})
+    _submit_notifications(handler, {CONF_NOTIFY_LIVE: True, CONF_NOTIFY_LIVE_STEP: 25.0})
+
+    stored = _updates(handler)["options"][CONF_NOTIFY_LIVE_STEP]
+    assert stored == 25 and isinstance(stored, int)
+
+
+@requires_voluptuous
+@pytest.mark.parametrize("submitted,stored", [(0, 1), (-5, 1), (500, 50)])
+def test_a_progress_step_outside_its_range_is_saved_inside_it(submitted, stored):
+    from custom_components.ha_creality_ws.const import CONF_NOTIFY_LIVE_STEP
+
+    handler = _handler({})
+    _submit_notifications(handler, {CONF_NOTIFY_LIVE_STEP: submitted})
+
+    assert _updates(handler)["options"][CONF_NOTIFY_LIVE_STEP] == stored
+
+
+@requires_voluptuous
+def test_the_progress_step_is_a_number_box_from_one_to_fifty():
+    """What the frontend is asked to render, so a limit moved in the form but not
+    in `coerce_live_step` (or the other way round) is caught."""
+    from homeassistant.helpers import selector as stubbed_selector
+
+    from custom_components.ha_creality_ws.const import (
+        NOTIFY_LIVE_STEP_MAX,
+        NOTIFY_LIVE_STEP_MIN,
+    )
+
+    stubbed_selector.NumberSelectorConfig.reset_mock()
+    _render_notifications(_handler({}))
+
+    limits = [
+        (c.kwargs.get("min"), c.kwargs.get("max"))
+        for c in stubbed_selector.NumberSelectorConfig.call_args_list
+    ]
+    assert (NOTIFY_LIVE_STEP_MIN, NOTIFY_LIVE_STEP_MAX) in limits

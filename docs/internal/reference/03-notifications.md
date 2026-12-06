@@ -166,8 +166,8 @@ Common facts: the title is always `_notify_title()`, the printer `hostname`, els
 | 4 | no card active | `START` (`748-752`) |
 | 5 | activity state changed | `TRANSITION`, floor 0 s (`756-764`, `const.py:259`) |
 | 6 | less than 30 s since last push | none (`766-767`, `const.py:253`) |
-| 7 | progress crossed a milestone (step 1%) | `MILESTONE` (`769-772`, `const.py:239`) |
-| 8 | 300 s since last push and progress or deadline changed | `REFRESH` (`774-785`, `const.py:250`) |
+| 7 | progress reached the next milestone (a multiple of the `notify_live_step` option, default 10%) | `MILESTONE` (`769-772`, `const.py:239`) |
+| 8 | 300 s since last push and the finish time (`when`) moved by 300 s or more from the card's, or appeared or ran out (`NOTIFY_LIVE_REFRESH_DRIFT_SECS`); progress and layer alone are not a reason | `REFRESH` (`774-785`, `const.py:250`) |
 | 9 | countdown reached its deadline once | `OVERRUN` (`790-795`) |
 
 Phase: paused, else `start` for a `START` push, else `printing` (`coordinator.py:1454-1460`). `refresh` is `card_active` (`coordinator.py:1481`). After 8 h (`const.py:269`) `live_update=False` and the push degrades to a plain tagged notification (`coordinator.py:1451`, `1472`; `notification_rules.py:727-731`). Status text when there is no countdown: `status_paused`, `status_starting` for phase start, else `status_finishing` (`coordinator.py:1497-1503`).
@@ -344,6 +344,7 @@ The integration's own `activity` key is read by none of the three (tests use it 
 |---|---|---|---|
 | `notify_targets` | absent, then legacy `notify_device` | `coordinator.py:276` | top of page |
 | `notify_live` | `False` | `coordinator.py:277` | events |
+| `notify_live_step` | `10` (1-50, a whole percent; a float from the selector, read through `coerce_live_step`) | `coordinator.py` `_load_options`, applied in place | events |
 | `notify_completed` | `False` | `coordinator.py:296` | events |
 | `notify_error` | `False` | `coordinator.py:297` | events |
 | `notify_minutes_to_end` | `False` | `coordinator.py:298` | events |

@@ -158,6 +158,7 @@ NOTIFY_END_CONFIRM_SECS = 15.0
 # should look at it.
 CONF_NOTIFY_TARGETS = "notify_targets"
 CONF_NOTIFY_LIVE = "notify_live"
+CONF_NOTIFY_LIVE_STEP = "notify_live_step"
 CONF_NOTIFY_ACTIONS = "notify_actions"
 CONF_NOTIFY_PREVIEW_IMAGE = "notify_preview_image"
 CONF_NOTIFY_CAMERA_SNAPSHOT = "notify_camera_snapshot"
@@ -210,6 +211,7 @@ NOTIFY_ONLY_OPTION_KEYS = frozenset(
         CONF_NOTIFY_DEVICE,
         CONF_NOTIFY_TARGETS,
         CONF_NOTIFY_LIVE,
+        CONF_NOTIFY_LIVE_STEP,
         CONF_NOTIFY_ACTIONS,
         CONF_NOTIFY_PREVIEW_IMAGE,
         CONF_NOTIFY_CAMERA_SNAPSHOT,
@@ -234,13 +236,23 @@ CLEAR_NOTIFICATION_MARKER = "clear_notification"
 # duration. A print then costs at most 100/STEP progress pushes whether it runs
 # twenty minutes or forty hours, and the end-of-print 99->100->99->100 jitter
 # (see NOTIFY_REARM_PROGRESS_MAX) cannot produce a second push.
-# Every whole percent. The step used to be 5, which is what made the card
-# visibly jump 15 -> 20 -> 25 while the printer was reporting every value in
-# between. Progress is 0-100, so this bounds a job at ~100 progress pushes
-# however long it runs -- inside the relay's 500-per-device-per-day budget for
-# roughly four prints a day, and the floor below keeps a fast print from
-# spending them all at once.
+# The finest step: every whole percent, and what the state machine in
+# notification_rules.py assumes when its caller names none. It was the only step
+# until it became the option `notify_live_step` (CONF_NOTIFY_LIVE_STEP); before
+# that it was 5, which is what made the card visibly jump 15 -> 20 -> 25 while
+# the printer was reporting every value in between. Progress is 0-100, so a step
+# of 1 bounds a job at ~100 progress pushes however long it runs -- about a fifth
+# of the relay's 500-per-device-per-day budget for each print, and the floor
+# below keeps a fast print from spending them all at once.
 NOTIFY_LIVE_MILESTONE_STEP = 1
+# The option's default and its bounds, in percent. Ten is eleven progress pushes
+# for a whole print (the start, then 10, 20 ... 100), which leaves the daily
+# budget to several prints and a second phone. 50 is the coarsest that still
+# moves the card more than once. `coerce_live_step` is the one place these are
+# applied, so a hand-edited .storage cannot put the card outside them.
+NOTIFY_LIVE_STEP_DEFAULT = 10
+NOTIFY_LIVE_STEP_MIN = 1
+NOTIFY_LIVE_STEP_MAX = 50
 # The refresh cadence. Progress and the remaining estimate both move
 # continuously, and a milestone latch on its own left the card reading a stale
 # percentage for as long as it took to gain 5% -- twenty minutes or more on a
@@ -249,9 +261,18 @@ NOTIFY_LIVE_MILESTONE_STEP = 1
 #
 # 300s is chosen against a hard external limit rather than taste: the companion
 # push relay allows 500 notifications per device per day (visible in its own
-# rate-limit log line). One printer at this cadence spends 12 an hour, so even a
-# 40-hour print stays inside the budget with room for a second printer.
+# rate-limit log line). One printer at this cadence would spend 12 an hour, so
+# the cadence only says how often a refresh is *allowed*: it is sent when the
+# card would read differently, never to repaint what the phone already shows
+# (see LiveCardState.decide and NOTIFY_LIVE_REFRESH_DRIFT_SECS).
 NOTIFY_LIVE_INTERVAL_SECS = 300.0
+# How far the finish time the printer now expects may sit from the one the card
+# is counting down to before a refresh is worth a push. The countdown ticks on
+# the phone, so a steady estimate needs no push at all; a printLeftTime that
+# moves by a minute or two as the printer recalculates is not worth one of the
+# relay's 500 a day either. Past this, the countdown on the phone is wrong by
+# more than it is worth leaving, and the refresh goes out.
+NOTIFY_LIVE_REFRESH_DRIFT_SECS = 300.0
 # Floor under everything, including a forced refresh. Telemetry arrives several
 # times a second, so this is what stops a frame storm becoming a push storm.
 NOTIFY_LIVE_MIN_INTERVAL_SECS = 30.0

@@ -1265,3 +1265,235 @@ def test_a_reset_watch_equals_a_fresh_one():
     watch.reset()
 
     assert watch == JobEndWatch()
+
+
+# --------------------------------------------------------------------------- #
+# Live card: the progress step, and a refresh that has nothing new to say
+# --------------------------------------------------------------------------- #
+
+EPOCH = 1_700_000_000.0
+
+
+def _drive_whole_print(step, *, frame_secs=4.0):
+    """Feed progress 1..100 one percent at a time and return what was pushed.
+
+    The frames are close together on purpose: far inside the refresh cadence, so
+    the only thing that can produce a push after the start is a milestone.
+    """
+    state = LiveCardState()
+    now = 0.0
+    pushed = []
+    for progress in range(1, 101):
+        now += frame_secs
+        snap = _snap(progress=progress, layer=progress * 3, seconds_left=3600.0)
+        reason = state.decide(snap=snap, now_mono=now, now_epoch=EPOCH, step=step)
+        if reason is not None:
+            pushed.append((reason, progress))
+            state.record_push(
+                reason=reason, snap=snap, now_mono=now, now_epoch=EPOCH,
+                when=compute_when(EPOCH, 3600.0), step=step,
+            )
+    return pushed
+
+
+def test_a_step_of_ten_pushes_progress_only_at_each_tenth():
+    pushed = _drive_whole_print(10, frame_secs=4.0)
+
+    assert pushed == [(PushReason.START, 1)] + [
+        (PushReason.MILESTONE, p) for p in range(10, 101, 10)
+    ]
+
+
+def test_a_step_of_one_keeps_the_old_push_per_percent():
+    pushed = _drive_whole_print(1, frame_secs=31.0)
+
+    assert pushed[0] == (PushReason.START, 1)
+    assert [p for _, p in pushed[1:]] == list(range(2, 101))
+
+
+def test_the_step_is_read_from_the_default_when_no_caller_names_one():
+    """The pure state machine keeps its per-percent behaviour for a caller that
+    says nothing, so the coordinator is the one place the default is chosen."""
+    from custom_components.ha_creality_ws.const import NOTIFY_LIVE_MILESTONE_STEP
+
+    state = LiveCardState()
+    snap = _snap(progress=10)
+    state.record_push(reason=PushReason.START, snap=snap, now_mono=0.0, now_epoch=EPOCH, when=None)
+    assert state.decide(
+        snap=_snap(progress=10 + NOTIFY_LIVE_MILESTONE_STEP),
+        now_mono=NOTIFY_LIVE_MIN_INTERVAL_SECS + 1,
+        now_epoch=EPOCH,
+    ) is PushReason.MILESTONE
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        (None, 10),
+        (10, 10),
+        (1, 1),
+        (25, 25),
+        (5.0, 5),
+        (7.9, 7),
+        ("20", 20),
+        (0, 1),
+        (-4, 1),
+        (51, 50),
+        (500, 50),
+        ("", 10),
+        ("ten", 10),
+        (True, 10),
+        (float("nan"), 10),
+        (float("inf"), 10),
+        ([5], 10),
+    ],
+)
+def test_the_live_step_is_a_whole_number_of_percent_within_bounds(raw, expected):
+    from custom_components.ha_creality_ws.notification_rules import coerce_live_step
+
+    assert coerce_live_step(raw) == expected
+
+
+def _active_card(*, progress=40, layer=120, seconds_left=3600.0):
+    """A card that has just pushed at `progress`, with its finish time recorded."""
+    state = LiveCardState()
+    snap = _snap(progress=progress, layer=layer, seconds_left=seconds_left)
+    when = compute_when(EPOCH, seconds_left)
+    state.record_push(
+        reason=PushReason.START, snap=snap, now_mono=0.0, now_epoch=EPOCH, when=when, step=10
+    )
+    return state
+
+
+def test_a_refresh_with_nothing_new_to_show_is_not_sent():
+    """Five minutes on, the printer still reports 40%, the same layer and the
+    same finish time (the time left has counted down by exactly the time that
+    passed). The card on the phone already reads that, so a push only spends one
+    of the relay's 500 a day to repaint it."""
+    from custom_components.ha_creality_ws.const import NOTIFY_LIVE_INTERVAL_SECS
+
+    state = _active_card()
+    later = NOTIFY_LIVE_INTERVAL_SECS + 1
+    snap = _snap(progress=40, layer=120, seconds_left=3600.0 - later)
+
+    assert state.decide(snap=snap, now_mono=later, now_epoch=EPOCH + later, step=10) is None
+
+
+def test_a_refresh_is_sent_when_the_finish_time_has_moved():
+    from custom_components.ha_creality_ws.const import (
+        NOTIFY_LIVE_INTERVAL_SECS,
+        NOTIFY_LIVE_REFRESH_DRIFT_SECS,
+    )
+
+    state = _active_card()
+    later = NOTIFY_LIVE_INTERVAL_SECS + 1
+    moved = _snap(
+        progress=40, layer=120,
+        seconds_left=3600.0 - later + NOTIFY_LIVE_REFRESH_DRIFT_SECS,
+    )
+    assert state.decide(
+        snap=moved, now_mono=later, now_epoch=EPOCH + later, step=10
+    ) is PushReason.REFRESH
+
+
+def test_a_finish_time_that_drifts_less_than_the_tolerance_is_not_worth_a_push():
+    from custom_components.ha_creality_ws.const import (
+        NOTIFY_LIVE_INTERVAL_SECS,
+        NOTIFY_LIVE_REFRESH_DRIFT_SECS,
+    )
+
+    state = _active_card()
+    later = NOTIFY_LIVE_INTERVAL_SECS + 1
+    nearly = _snap(
+        progress=40, layer=120,
+        seconds_left=3600.0 - later + NOTIFY_LIVE_REFRESH_DRIFT_SECS - 1,
+    )
+    assert state.decide(
+        snap=nearly, now_mono=later, now_epoch=EPOCH + later, step=10
+    ) is None
+
+
+def test_progress_and_layer_moving_inside_the_step_do_not_refresh_the_card():
+    """A print is always moving: five minutes on, the percentage and the layer
+    are never what they were. If that were a reason to refresh, the step would
+    mean nothing on any print longer than the cadence. The step decides when the
+    percentage and layer are repainted; the refresh is for the finish time."""
+    from custom_components.ha_creality_ws.const import NOTIFY_LIVE_INTERVAL_SECS
+
+    state = _active_card()
+    later = NOTIFY_LIVE_INTERVAL_SECS + 1
+    snap = _snap(progress=43, layer=129, seconds_left=3600.0 - later)
+    assert state.decide(snap=snap, now_mono=later, now_epoch=EPOCH + later, step=10) is None
+
+    # And the next tenth still goes out, on the milestone, with no wait for a refresh.
+    tenth = _snap(progress=50, layer=150, seconds_left=3600.0 - later)
+    assert state.decide(
+        snap=tenth, now_mono=later, now_epoch=EPOCH + later, step=10
+    ) is PushReason.MILESTONE
+
+
+def test_an_estimate_that_appears_or_runs_out_changes_the_card():
+    from custom_components.ha_creality_ws.const import NOTIFY_LIVE_INTERVAL_SECS
+
+    later = NOTIFY_LIVE_INTERVAL_SECS + 1
+
+    no_estimate = _active_card(seconds_left=0.0)
+    assert no_estimate.last_when is None
+    appeared = _snap(progress=40, layer=120, seconds_left=1800.0)
+    assert no_estimate.decide(
+        snap=appeared, now_mono=later, now_epoch=EPOCH + later, step=10
+    ) is PushReason.REFRESH
+
+    had_estimate = _active_card()
+    ran_out = _snap(progress=40, layer=120, seconds_left=0.0)
+    assert had_estimate.decide(
+        snap=ran_out, now_mono=later, now_epoch=EPOCH + later, step=10
+    ) is PushReason.REFRESH
+
+
+def test_a_paused_card_is_not_repainted_because_the_printer_still_reports_a_time():
+    """A paused card is pushed with no finish time, and the printer goes on
+    reporting a time left for it. Comparing that with the card's empty one would
+    read as a change every five minutes for as long as the pause lasts."""
+    from custom_components.ha_creality_ws.const import NOTIFY_LIVE_INTERVAL_SECS
+
+    state = LiveCardState()
+    paused = _snap("paused", 40, layer=120, seconds_left=3600.0)
+    state.record_push(
+        reason=PushReason.START, snap=paused, now_mono=0.0, now_epoch=EPOCH, when=None, step=10
+    )
+    later = NOTIFY_LIVE_INTERVAL_SECS + 1
+    assert state.decide(
+        snap=_snap("paused", 40, layer=120, seconds_left=3500.0),
+        now_mono=later, now_epoch=EPOCH + later, step=10,
+    ) is None
+
+
+def test_changing_the_step_mid_print_follows_the_new_buckets():
+    """The step can be edited while a print runs, and the milestone latch has to
+    survive it: 45% was reached at step 1, so at step 10 the next milestone is
+    50%, not 450%."""
+    state = LiveCardState()
+    snap = _snap(progress=45)
+    state.record_push(
+        reason=PushReason.START, snap=snap, now_mono=0.0, now_epoch=EPOCH, when=None, step=1
+    )
+    later = NOTIFY_LIVE_MIN_INTERVAL_SECS + 1
+    assert state.decide(
+        snap=_snap(progress=49), now_mono=later, now_epoch=EPOCH, step=10
+    ) is None
+    assert state.decide(
+        snap=_snap(progress=50), now_mono=later, now_epoch=EPOCH, step=10
+    ) is PushReason.MILESTONE
+    # And back down: from a latch at 50 a step of 5 fires at 55.
+    state.record_push(
+        reason=PushReason.MILESTONE, snap=_snap(progress=50), now_mono=later,
+        now_epoch=EPOCH, when=None, step=10,
+    )
+    later2 = later + NOTIFY_LIVE_MIN_INTERVAL_SECS + 1
+    assert state.decide(
+        snap=_snap(progress=54), now_mono=later2, now_epoch=EPOCH, step=5
+    ) is None
+    assert state.decide(
+        snap=_snap(progress=55), now_mono=later2, now_epoch=EPOCH, step=5
+    ) is PushReason.MILESTONE
