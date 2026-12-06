@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import urlparse
 from .notification_rules import (
     TEMPLATE_FIELDS,
+    coerce_live_step,
     coerce_targets,
     template_unknown_fields,
 )
@@ -37,6 +38,7 @@ from .const import (
     DEFAULT_GO2RTC_PORT,
     CONF_NOTIFY_TARGETS,
     CONF_NOTIFY_LIVE,
+    CONF_NOTIFY_LIVE_STEP,
     CONF_NOTIFY_ACTIONS,
     CONF_NOTIFY_PREVIEW_IMAGE,
     CONF_NOTIFY_CAMERA_SNAPSHOT,
@@ -47,6 +49,9 @@ from .const import (
     CONF_MINUTES_TO_END_VALUE,
     CONF_POLLING_RATE,
     DEFAULT_POLLING_RATE,
+    NOTIFY_LIVE_STEP_DEFAULT,
+    NOTIFY_LIVE_STEP_MAX,
+    NOTIFY_LIVE_STEP_MIN,
     NOTIFY_TEMPLATE_OPTIONS,
 )
 
@@ -188,6 +193,7 @@ SECTION_TEXT = "text"
 _NOTIFY_SECTIONS: dict[str, dict[str, Any]] = {
     SECTION_EVENTS: {
         CONF_NOTIFY_LIVE: False,
+        CONF_NOTIFY_LIVE_STEP: NOTIFY_LIVE_STEP_DEFAULT,
         CONF_NOTIFY_COMPLETED: False,
         CONF_NOTIFY_ERROR: False,
         CONF_NOTIFY_MINUTES_TO_END: False,
@@ -554,6 +560,14 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                     for t in (cleaned.get(CONF_NOTIFY_TARGETS) or [])
                     if isinstance(t, str) and t.strip()
                 ]
+            if CONF_NOTIFY_LIVE_STEP in cleaned:
+                # The number box hands back a float, and 25.0 would read back as
+                # 25.0 from then on. Kept inside its bounds here as well as by the
+                # form, so a submit that skipped the form's own limits is stored
+                # the way the coordinator will read it.
+                cleaned[CONF_NOTIFY_LIVE_STEP] = coerce_live_step(
+                    cleaned[CONF_NOTIFY_LIVE_STEP]
+                )
             for name, key in NOTIFY_TEMPLATE_OPTIONS.items():
                 # Only what the submit actually carried. Every field of a group
                 # comes back whether or not it was unfolded, but a group the
@@ -602,6 +616,17 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
         events = {
             vol.Optional(CONF_NOTIFY_LIVE, default=stored(CONF_NOTIFY_LIVE)):
                 selector.BooleanSelector(),
+            vol.Optional(
+                CONF_NOTIFY_LIVE_STEP, default=stored(CONF_NOTIFY_LIVE_STEP)
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=NOTIFY_LIVE_STEP_MIN,
+                    max=NOTIFY_LIVE_STEP_MAX,
+                    step=1,
+                    mode=selector.NumberSelectorMode.BOX,
+                    unit_of_measurement="%",
+                )
+            ),
             vol.Optional(
                 CONF_NOTIFY_COMPLETED, default=stored(CONF_NOTIFY_COMPLETED)
             ): selector.BooleanSelector(),

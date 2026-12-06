@@ -58,6 +58,7 @@ from .notification_rules import (
     build_clear_payload,
     build_event_payload,
     build_live_payload,
+    coerce_live_step,
     coerce_targets,
     compute_when,
     display_filename,
@@ -82,6 +83,7 @@ from .const import (
     CONF_NOTIFY_ACTIONS,
     CONF_NOTIFY_CAMERA_SNAPSHOT,
     CONF_NOTIFY_LIVE,
+    CONF_NOTIFY_LIVE_STEP,
     CONF_NOTIFY_PREVIEW_IMAGE,
     CONF_NOTIFY_TAP_PATH,
     CONF_NOTIFY_COMPLETED,
@@ -107,6 +109,7 @@ from .const import (
     NOTIFY_LIVE_IOS_RESTART_MAX_SECS,
     NOTIFY_LIVE_IOS_RESTART_SECS,
     NOTIFY_LIVE_STALE_CLEAR_SECS,
+    NOTIFY_LIVE_STEP_DEFAULT,
     NOTIFY_PRIME_GRACE_SECS,
     PREVIEW_REASONS_UNUSABLE,
     CONF_POLLING_RATE,
@@ -226,6 +229,8 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Notification & Performance
         self._notify_targets: list[str] = []
         self._notify_live = False
+        # The live card's progress step in percent: how much progress moves it.
+        self._notify_live_step = NOTIFY_LIVE_STEP_DEFAULT
         self._notify_actions = False
         self._notify_preview_image = True
         self._notify_camera_snapshot = True
@@ -359,6 +364,7 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._loaded_options = dict(options)
         self._notify_targets = coerce_targets(options)
         self._notify_live = bool(options.get(CONF_NOTIFY_LIVE, False))
+        self._notify_live_step = coerce_live_step(options.get(CONF_NOTIFY_LIVE_STEP))
         self._notify_actions = bool(options.get(CONF_NOTIFY_ACTIONS, False))
         self._notify_preview_image = bool(options.get(CONF_NOTIFY_PREVIEW_IMAGE, True))
         self._notify_camera_snapshot = bool(options.get(CONF_NOTIFY_CAMERA_SNAPSHOT, True))
@@ -1749,7 +1755,10 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         now_mono = self.hass.loop.time()
         now_epoch = time.time()
         reason = self._live_card.decide(
-            snap=snap, now_mono=now_mono, now_epoch=now_epoch
+            snap=snap,
+            now_mono=now_mono,
+            now_epoch=now_epoch,
+            step=self._notify_live_step,
         )
         if reason is None:
             return
@@ -1826,6 +1835,7 @@ class KCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             now_mono=now_mono,
             now_epoch=now_epoch,
             when=when,
+            step=self._notify_live_step,
         )
 
     def _live_status_text(self, phase: str, paused: bool, snap: LiveSnapshot) -> str:

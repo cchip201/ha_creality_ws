@@ -113,11 +113,18 @@ def _build(hass):
     return coord
 
 
-def _coordinator(*, targets=("notify.mobile_app_pixel",), live=True):
+def _coordinator(*, targets=("notify.mobile_app_pixel",), live=True, step=NOTIFY_LIVE_MILESTONE_STEP):
+    """A coordinator with the live card on.
+
+    `step` is the card's progress step. The default is the finest one, so the
+    tests below that cross a milestone by one percent keep meaning what they
+    say; the integration's own default is what `test_the_live_step_...` reads.
+    """
     hass = HassStub()
     coord = _build(hass)
     coord._notify_targets = list(targets)
     coord._notify_live = live
+    coord._notify_live_step = step
     coord._notify_completed = True
     coord._notify_error = True
     coord._notify_minutes_to_end = False
@@ -831,24 +838,51 @@ def test_every_live_push_is_silent_and_only_refreshes_are_passive():
     assert "activity" not in refresh
 
 
-def test_progress_refreshes_on_the_clock_not_only_on_a_milestone():
+def test_progress_refreshes_on_the_clock_when_the_estimate_has_moved():
     """The card used to move only on a 5% boundary, so on a long print the
     percentage and the remaining estimate sat visibly stale for twenty minutes
     at a time.
 
     Progress is deliberately *unchanged* across the two frames. The step is 1, so
     advancing it at all crosses a milestone and the push would be explained by
-    either rule -- which is what the old version did, under a comment claiming a
-    "5% bucket" left over from the previous step. Holding progress still leaves
-    the clock as the only thing that can produce a push.
+    either rule. Holding progress still leaves the clock, and the finish time the
+    printer now reports, as the only things that can produce a push.
     """
     coord, hass = _coordinator()
     _frame(coord, hass, **_printing(10))
-    # Well past the refresh cadence, and inside the same milestone.
+    # Well past the refresh cadence, inside the same milestone, and the printer
+    # now expects to finish ten minutes sooner than the card says.
     coord.hass.loop.advance(NOTIFY_LIVE_INTERVAL_SECS + 1)
-    pushes = _live(_frame(coord, hass, **_printing(10)))
-    assert len(pushes) == 1, "the wall clock alone must refresh the card"
+    pushes = _live(_frame(coord, hass, **_printing(10, printLeftTime=3000)))
+    assert len(pushes) == 1, "a moved finish time must refresh the card"
     assert pushes[0]["data"]["progress"] == "10"
+
+
+def test_a_refresh_with_nothing_new_to_show_sends_nothing():
+    """Five minutes on, same percentage, same layer, same finish time: the card
+    on the phone already says all of it, and a push is one of the relay's 500 a
+    day spent repainting it."""
+    coord, hass = _coordinator()
+    _frame(coord, hass, **_printing(10))
+    for _ in range(6):
+        coord.hass.loop.advance(NOTIFY_LIVE_INTERVAL_SECS + 1)
+        assert _live(_frame(coord, hass, **_printing(10))) == []
+
+
+def test_a_card_on_a_ten_percent_step_stays_quiet_between_the_tenths():
+    """A print creeps from 10% to 20% over most of an hour, and every one of
+    those five-minute refreshes would have found a percentage and a layer the
+    card does not show yet. The step says when those are repainted; a refresh
+    that did it as well would make the step mean nothing on a long print."""
+    coord, hass = _coordinator(step=10)
+    _frame(coord, hass, **_printing(10))
+    for progress in (12, 14, 16, 18, 19):
+        coord.hass.loop.advance(NOTIFY_LIVE_INTERVAL_SECS + 1)
+        assert _live(_frame(coord, hass, **_printing(progress))) == []
+
+    coord.hass.loop.advance(NOTIFY_LIVE_MIN_INTERVAL_SECS + 1)
+    pushes = _live(_frame(coord, hass, **_printing(20)))
+    assert [p["data"]["progress"] for p in pushes] == ["20"]
 
 
 def test_the_finishing_soon_reminder_sits_beside_the_card():
@@ -2034,3 +2068,88 @@ def test_a_restart_mid_print_updates_the_iphone_card_in_place():
     hass.loop.advance(1)
     messages = _live_tag_messages(_frame_calls(coord, hass, **_printing(42)))
     assert messages and CLEAR_NOTIFICATION_MARKER not in messages
+
+
+# --------------------------------------------------------------------------- #
+# The progress step
+# --------------------------------------------------------------------------- #
+
+
+def _coordinator_with_options(options):
+    """A coordinator built from stored options, as setup builds one."""
+    hass = HassStub()
+    coord = KCoordinator(
+        hass, host="1.2.3.4", config_entry=fake_config_entry("abc123", options=options)
+    )
+    return coord
+
+
+def test_the_live_step_defaults_to_ten_percent():
+    """No stored value (every entry made before the option existed) is ten."""
+    from custom_components.ha_creality_ws.const import NOTIFY_LIVE_STEP_DEFAULT
+
+    assert NOTIFY_LIVE_STEP_DEFAULT == 10
+    assert _coordinator_with_options({})._notify_live_step == 10
+
+
+@pytest.mark.parametrize(
+    "stored,expected",
+    [(1, 1), (10.0, 10), (25, 25), (0, 1), (99, 50), ("junk", 10), (None, 10)],
+)
+def test_the_live_step_is_read_from_the_options_and_kept_in_bounds(stored, expected):
+    coord = _coordinator_with_options({"notify_live_step": stored})
+    assert coord._notify_live_step == expected
+
+
+def test_a_whole_print_pushes_at_every_tenth_percent_and_no_other():
+    """Progress 1..100 at the default step: the start, then 10, 20 ... 100.
+
+    The frames are four seconds apart, well inside the five-minute refresh, so a
+    push that is not on a tenth could only be the milestone latch misfiring.
+    """
+    coord, hass = _coordinator(step=_coordinator_with_options({})._notify_live_step)
+    pushed = []
+    for progress in range(1, 101):
+        coord.hass.loop.advance(4.0)
+        pushed += [
+            p["data"]["progress"]
+            for p in _live(_frame(coord, hass, **_printing(progress, printLeftTime=3600)))
+        ]
+    assert pushed == ["1"] + [str(p) for p in range(10, 101, 10)]
+
+
+def test_a_step_of_one_still_pushes_every_percent():
+    """The option's lowest value is the behaviour before it existed."""
+    coord, hass = _coordinator(step=1)
+    pushed = []
+    for progress in range(1, 100):
+        coord.hass.loop.advance(NOTIFY_LIVE_MIN_INTERVAL_SECS + 1)
+        pushed += [
+            p["data"]["progress"] for p in _live(_frame(coord, hass, **_printing(progress)))
+        ]
+    assert pushed == [str(p) for p in range(1, 100)]
+
+
+def test_a_new_step_is_applied_in_place_to_a_print_that_is_running():
+    """Settings saved mid-print take effect without a reload, and without the
+    latch jumping: a card at 45% on step 1 next moves at 50% on step 10."""
+    coord, hass = _coordinator(step=1)
+    _frame(coord, hass, **_printing(45))
+    options = {"notify_live_step": 10, "notify_live": True, "notify_targets": ["notify.mobile_app_pixel"]}
+    coord._loaded_options = {k: v for k, v in options.items() if k != "notify_live_step"}
+    assert coord.notifications_only_change(options) is True
+
+    coord.config_entry.options = options
+    coord.apply_notification_options(options)
+    assert coord._notify_live_step == 10
+    coord._notify_primed = True
+
+    pushed = []
+    for progress in (46, 47, 48, 49, 50):
+        coord.hass.loop.advance(NOTIFY_LIVE_MIN_INTERVAL_SECS + 1)
+        pushed += [
+            p["data"]["progress"] for p in _live(_frame(coord, hass, **_printing(progress)))
+        ]
+    # One re-push of the card as it stands (the resync), then nothing until 50.
+    assert pushed[-1] == "50"
+    assert "46" not in pushed[1:] and "47" not in pushed[1:] and "49" not in pushed[1:]
